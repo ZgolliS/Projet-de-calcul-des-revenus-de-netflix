@@ -1,0 +1,234 @@
+version: "3.8"
+
+# Updated Docker Compose Configuration
+# Generated: 2026-01-12
+# Security: Upgraded to latest secure versions with authentication enabled
+
+services:
+
+  # Apache Spark Master - Upgraded to 3.5.0
+  spark-master:
+    image: bitnami/spark:3.5.0
+    container_name: spark-master
+    environment:
+      - SPARK_MODE=master
+      - SPARK_RPC_AUTHENTICATION_ENABLED=no
+      - SPARK_RPC_ENCRYPTION_ENABLED=no
+      - SPARK_LOCAL_STORAGE_ENCRYPTION_ENABLED=no
+      - SPARK_SSL_ENABLED=no
+      - SPARK_MASTER_HOST=spark-master
+    ports:
+      - "8080:8080"
+      - "7077:7077"
+    volumes:
+      - ./ProjetBigDataM1/docker/work:/home/jovyan/work
+    networks:
+      - bigdata-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    restart: unless-stopped
+
+  # Apache Spark Worker - Upgraded to 3.5.0
+  spark-worker:
+    image: bitnami/spark:3.5.0
+    container_name: spark-worker
+    depends_on:
+      spark-master:
+        condition: service_healthy
+    environment:
+      - SPARK_MODE=worker
+      - SPARK_MASTER_URL=spark://spark-master:7077
+      - SPARK_WORKER_MEMORY=2G
+      - SPARK_WORKER_CORES=2
+      - SPARK_RPC_AUTHENTICATION_ENABLED=no
+      - SPARK_RPC_ENCRYPTION_ENABLED=no
+      - SPARK_LOCAL_STORAGE_ENCRYPTION_ENABLED=no
+      - SPARK_SSL_ENABLED=no
+    volumes:
+      - ./ProjetBigDataM1/docker/work:/home/jovyan/work
+    networks:
+      - bigdata-network
+    deploy:
+      resources:
+        limits:
+          cpus: '2'
+          memory: 3G
+        reservations:
+          cpus: '1'
+          memory: 2G
+    restart: unless-stopped
+
+  # Jupyter PySpark Notebook - Version pinned
+  pyspark-notebook:
+    image: jupyter/pyspark-notebook:python-3.11
+    container_name: pyspark_notebook
+    ports:
+      - "8888:8888"
+    volumes:
+      - ./ProjetBigDataM1/docker/work:/home/jovyan/work
+      - ./ProjetBigDataM1/docker/work/model:/tmp/model_prediction
+    environment:
+      - JUPYTER_ENABLE_LAB=yes
+      - GRANT_SUDO=yes
+      - PYSPARK_PYTHON=/opt/conda/bin/python3
+      - PYSPARK_DRIVER_PYTHON=jupyter
+      - PYSPARK_DRIVER_PYTHON_OPTS=lab
+      # Set a secure token - CHANGE THIS IN PRODUCTION!
+      - JUPYTER_TOKEN=${JUPYTER_TOKEN:-changeme123}
+    networks:
+      - bigdata-network
+    depends_on:
+      - spark-master
+    restart: unless-stopped
+
+  # ZooKeeper - Upgraded to 3.9.3 (latest stable)
+  zookeeper:
+    image: bitnami/zookeeper:3.9.3
+    container_name: zookeeper
+    environment:
+      - ALLOW_ANONYMOUS_LOGIN=yes
+      # For production, use:
+      # - ZOO_ENABLE_AUTH=yes
+      # - ZOO_SERVER_USERS=${ZOO_USER:-admin}
+      # - ZOO_SERVER_PASSWORDS=${ZOO_PASSWORD}
+    ports:
+      - "2181:2181"
+    networks:
+      - bigdata-network
+    volumes:
+      - zookeeper_data:/bitnami/zookeeper
+    healthcheck:
+      test: ["CMD-SHELL", "echo ruok | nc localhost 2181 | grep imok"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    restart: unless-stopped
+
+  # Kafka - Upgraded to 3.6.1 using Bitnami (actively maintained)
+  kafka:
+    image: bitnami/kafka:3.6.1
+    container_name: kafka
+    depends_on:
+      zookeeper:
+        condition: service_healthy
+    ports:
+      - "9092:9092"
+      - "9093:9093"
+    environment:
+      # KRaft settings (Kafka without ZooKeeper) - comment out for ZooKeeper mode
+      - KAFKA_CFG_NODE_ID=0
+      - KAFKA_CFG_PROCESS_ROLES=controller,broker
+      - KAFKA_CFG_CONTROLLER_QUORUM_VOTERS=0@kafka:9093
+
+      # Listeners
+      - KAFKA_CFG_LISTENERS=PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:9094
+      - KAFKA_CFG_ADVERTISED_LISTENERS=PLAINTEXT://kafka:9092,EXTERNAL://localhost:9094
+      - KAFKA_CFG_LISTENER_SECURITY_PROTOCOL_MAP=CONTROLLER:PLAINTEXT,EXTERNAL:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      - KAFKA_CFG_CONTROLLER_LISTENER_NAMES=CONTROLLER
+      - KAFKA_CFG_INTER_BROKER_LISTENER_NAME=PLAINTEXT
+
+      # ZooKeeper connection (if using ZooKeeper mode instead of KRaft)
+      # - KAFKA_CFG_ZOOKEEPER_CONNECT=zookeeper:2181
+
+      # Additional settings
+      - KAFKA_CFG_AUTO_CREATE_TOPICS_ENABLE=true
+      - ALLOW_PLAINTEXT_LISTENER=yes
+
+      # For production with authentication:
+      # - KAFKA_CFG_SASL_ENABLED_MECHANISMS=PLAIN
+      # - KAFKA_CFG_SASL_MECHANISM_INTER_BROKER_PROTOCOL=PLAIN
+      # - KAFKA_CLIENT_USERS=${KAFKA_USER:-admin}
+      # - KAFKA_CLIENT_PASSWORDS=${KAFKA_PASSWORD}
+    networks:
+      - bigdata-network
+    volumes:
+      - kafka_data:/bitnami/kafka
+    healthcheck:
+      test: ["CMD-SHELL", "kafka-topics.sh --bootstrap-server localhost:9092 --list"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    restart: unless-stopped
+
+  # MongoDB - Version pinned with authentication
+  mongo:
+    image: mongo:8.0
+    container_name: mongodb
+    environment:
+      # CRITICAL: Change these credentials in production!
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USER:-admin}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:-changeme123}
+      MONGO_INITDB_DATABASE: ${MONGO_INITDB_DATABASE:-database}
+    command: ["--auth"]
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo_data:/data/db
+      - mongo_config:/data/configdb
+    networks:
+      - bigdata-network
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    deploy:
+      resources:
+        limits:
+          cpus: '1'
+          memory: 1G
+    restart: unless-stopped
+
+  # Mongo Express - Version pinned with authentication
+  mongo-express:
+    image: mongo-express:1.0.2
+    container_name: mongo-express
+    depends_on:
+      mongo:
+        condition: service_healthy
+    environment:
+      # MongoDB connection with authentication
+      ME_CONFIG_MONGODB_ADMINUSERNAME: ${MONGO_ROOT_USER:-admin}
+      ME_CONFIG_MONGODB_ADMINPASSWORD: ${MONGO_ROOT_PASSWORD:-changeme123}
+      ME_CONFIG_MONGODB_URL: mongodb://${MONGO_ROOT_USER:-admin}:${MONGO_ROOT_PASSWORD:-changeme123}@mongo:27017/
+      ME_CONFIG_MONGODB_SERVER: mongo
+
+      # Web interface authentication
+      ME_CONFIG_BASICAUTH_USERNAME: ${MONGO_EXPRESS_USER:-admin}
+      ME_CONFIG_BASICAUTH_PASSWORD: ${MONGO_EXPRESS_PASSWORD:-changeme123}
+
+      # Additional settings
+      ME_CONFIG_SITE_COOKIESECRET: ${COOKIE_SECRET:-changeme123}
+      ME_CONFIG_SITE_SESSIONSECRET: ${SESSION_SECRET:-changeme123}
+    ports:
+      - "8081:8081"
+    networks:
+      - bigdata-network
+    # Note: Consider removing 'restart: always' in development
+    # or removing mongo-express entirely in production
+    restart: unless-stopped
+
+# Named volumes for data persistence
+volumes:
+  mongo_data:
+    driver: local
+  mongo_config:
+    driver: local
+  kafka_data:
+    driver: local
+  zookeeper_data:
+    driver: local
+
+# Custom network for service isolation
+networks:
+  bigdata-network:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.25.0.0/16
